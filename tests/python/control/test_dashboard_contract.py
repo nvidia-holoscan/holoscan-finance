@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -622,6 +624,20 @@ HTTP_RESPONSE = {"ok", "json", "status"}  # `r` is also the fetch() response
 def script_text() -> str:
     html = INDEX_HTML.read_text()
     return html[html.index("<script>") : html.index("</script>")]
+
+
+def test_index_html_script_parses(tmp_path):
+    """The page's one inline script is valid JavaScript. A syntax error anywhere in it stops
+    the whole script, so the page stays on "Waiting for replay" while ``/snapshot`` serves
+    live data, and no other test loads the page. Needs ``node`` (the GitHub runners of the
+    ``unit-pure`` tier have it; the SDK image does not)."""
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    source = tmp_path / "dashboard.cjs"  # a classic script, as the page loads it
+    source.write_text(script_text().removeprefix("<script>"))
+    checked = subprocess.run([node, "--check", str(source)], capture_output=True, text=True)
+    assert checked.returncode == 0, checked.stderr
 
 
 def test_index_html_reads_only_fields_the_contract_has():
