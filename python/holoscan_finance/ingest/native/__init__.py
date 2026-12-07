@@ -10,7 +10,8 @@ then pip. The shared object goes to ``HOLOSCAN_FINANCE_NATIVE_CACHE``, else
 ``$CUPY_CACHE_DIR/native``, else ``~/.cache/holoscan-finance/native``; its key covers the
 source, Python, compiler, flags, DAQIRI version, pybind11 internals and NumPy major, so an
 image change never reuses a stale build. It returns None (logged; the caller uses the
-Python drain) when the build fails or ``HOLOSCAN_FINANCE_NATIVE=0`` or
+Python drain) when the build fails, the cache directory or the shared object is not private
+to this user (see ``_require_private``), or ``HOLOSCAN_FINANCE_NATIVE=0`` or
 ``HOLOSCAN_FINANCE_NATIVE_DRAIN=0``. The sources call it before ``daqiri_init``: the cold
 build takes about 5 s, which must not run with the NIC up and unpolled.
 """
@@ -24,6 +25,7 @@ import importlib.util
 import logging
 import os
 import re
+import stat
 import subprocess
 import sys
 import sysconfig
@@ -45,6 +47,23 @@ def _cache_dir() -> Path:
         return Path(explicit)
     cupy = os.environ.get("CUPY_CACHE_DIR")
     return Path(cupy) / "native" if cupy else Path.home() / ".cache/holoscan-finance/native"
+
+
+def _require_private(path: Path, kind: str) -> None:
+    """Refuse a cache entry another user could have planted or can still change: a symlink,
+    an owner other than this user or root, or write access for group or others. Write bits
+    on an entry this user owns (a umask of 002) are removed instead. The entry is executed
+    in this process, so this keeps other local accounts from running code in it."""
+    info = os.lstat(path)
+    if stat.S_ISLNK(info.st_mode):
+        raise PermissionError(f"native cache {kind} {path} is a symlink")
+    uid = os.geteuid()
+    if info.st_uid not in (uid, 0):
+        raise PermissionError(f"native cache {kind} {path} is owned by uid {info.st_uid}")
+    if info.st_mode & 0o022:
+        if info.st_uid != uid:
+            raise PermissionError(f"native cache {kind} {path} is writable by group or others")
+        os.chmod(path, stat.S_IMODE(info.st_mode) & ~0o022)
 
 
 def _pybind11_include() -> Path:
@@ -117,12 +136,14 @@ def _build() -> type:
     key = _cache_key(compiler.stdout, include, flags)
     module_name = "_daqiri_drain"
     target = _cache_dir() / f"{module_name}_{key}{sysconfig.get_config_var('EXT_SUFFIX')}"
+    target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    _require_private(target.parent, "directory")
     if not target.exists():
-        target.parent.mkdir(parents=True, exist_ok=True)
         tmp = target.with_suffix(f".{os.getpid()}.tmp")
         cmd = [cxx, "-O2", "-shared", "-fPIC", "-std=c++17", str(_SOURCE), "-o", str(tmp), *flags]
         subprocess.run(cmd, capture_output=True, text=True, check=True)
         os.replace(tmp, target)  # atomic: concurrent builders never load a partial file
+    _require_private(target, "file")  # also for a build found there, which may not be ours
     loader = importlib.machinery.ExtensionFileLoader(module_name, str(target))
     spec = importlib.util.spec_from_file_location(module_name, str(target), loader=loader)
     module = importlib.util.module_from_spec(spec)

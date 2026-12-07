@@ -7,6 +7,7 @@ No DAQIRI and no compiler needed; the real build runs in the DAQIRI image."""
 from __future__ import annotations
 
 import logging
+import os
 import subprocess
 import sys
 import sysconfig
@@ -177,3 +178,51 @@ def test_a_failed_compile_is_a_logged_none(compiler, monkeypatch, tmp_path, capl
         assert native.load_daqiri_drain() is None
     assert "daqiri/common.h: No such file" in caplog.text
     assert not list((tmp_path / "cache").glob("*.so"))
+
+
+def test_cache_is_created_private_and_group_write_bits_of_our_own_entries_are_removed(
+    compiler, tmp_path
+):
+    headers(tmp_path / "usr-include")
+    cache = tmp_path / "cache"
+    cache.mkdir(mode=0o775)
+    cache.chmod(0o775)  # a umask of 002 leaves new directories group-writable
+    native.load_daqiri_drain()
+    (built,) = cache.iterdir()
+    assert not cache.stat().st_mode & 0o022 and not built.stat().st_mode & 0o022
+
+    native.load_daqiri_drain.cache_clear()
+    built.chmod(0o666)
+    native.load_daqiri_drain()  # a build found in the cache is checked too
+    assert not built.stat().st_mode & 0o022 and len(compiler.builds) == 1
+
+
+def test_a_new_cache_directory_is_private_to_the_user(compiler, tmp_path):
+    headers(tmp_path / "usr-include")
+    native.load_daqiri_drain()
+    assert (tmp_path / "cache").stat().st_mode & 0o077 == 0
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root owns every entry it could be given")
+def test_an_entry_owned_by_another_user_is_not_loaded(compiler, monkeypatch, tmp_path, caplog):
+    headers(tmp_path / "usr-include")
+    native.load_daqiri_drain()
+    native.load_daqiri_drain.cache_clear()
+    # The entries now belong to a user other than the one running: not loaded, not rebuilt.
+    monkeypatch.setattr(native.os, "geteuid", lambda: os.getuid() + 1)
+    with caplog.at_level(logging.WARNING, logger=native.__name__):
+        assert native.load_daqiri_drain() is None
+    assert "is owned by uid" in caplog.text and len(compiler.builds) == 1
+
+
+def test_a_symlinked_shared_object_is_not_loaded(compiler, tmp_path, caplog):
+    headers(tmp_path / "usr-include")
+    native.load_daqiri_drain()
+    (built,) = (tmp_path / "cache").iterdir()
+    elsewhere = tmp_path / "elsewhere.so"
+    built.rename(elsewhere)
+    built.symlink_to(elsewhere)
+    native.load_daqiri_drain.cache_clear()
+    with caplog.at_level(logging.WARNING, logger=native.__name__):
+        assert native.load_daqiri_drain() is None
+    assert "is a symlink" in caplog.text and len(compiler.builds) == 1
