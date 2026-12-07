@@ -40,11 +40,17 @@ ACCEL=(--runtime=nvidia -e NVIDIA_DISABLE_REQUIRE=1 -e NVIDIA_VISIBLE_DEVICES=al
     -e "DAQIRI_RX_FLOW_GROUP=${DAQIRI_RX_FLOW_GROUP:-0}" -e CUDA_DEVICE_ORDER=PCI_BUS_ID)
 if [[ -n "$GPU_UUID" ]]; then ACCEL+=(-e "CUDA_VISIBLE_DEVICES=$GPU_UUID"); fi
 # Passed through when set: HOLOSCAN_FINANCE_NATIVE_DRAIN=0 selects the Python drain (A/B);
-# HOLOSCAN_FINANCE_FAULTS=1 enables POST /debug/hold_gil (fault injection, tests only);
 # HOLOSCAN_FINANCE_DRAIN_SPIN=0 makes a pinned drain sleep between empty polls (A/B).
-for var in HOLOSCAN_FINANCE_NATIVE_DRAIN HOLOSCAN_FINANCE_FAULTS HOLOSCAN_FINANCE_DRAIN_SPIN; do
+for var in HOLOSCAN_FINANCE_NATIVE_DRAIN HOLOSCAN_FINANCE_DRAIN_SPIN; do
     if [[ -n "${!var:-}" ]]; then ACCEL+=(-e "$var=${!var}"); fi
 done
+# Fault injection (POST /debug/hold_gil, tests only) is never inherited from the caller's
+# shell, where a forgotten HOLOSCAN_FINANCE_FAULTS=1 would reach a real deployment. It needs
+# this launcher's own FAULT_INJECTION=1.
+if [[ "${FAULT_INJECTION:-0}" == 1 ]]; then
+    ACCEL+=(-e HOLOSCAN_FINANCE_FAULTS=1)
+    echo "WARNING: FAULT_INJECTION=1: the receiver exposes POST /debug/hold_gil; tests only" >&2
+fi
 # Cores kept free of other threads and interrupts: the DAQIRI lcores, and with GPUDirect the
 # native drain's core (on the PREEMPT_RT kernel, IRQ and timer threads otherwise preempt it).
 RESERVED_CORES="$NIC_MASTER_CORE,$NIC_RX_CORE"
