@@ -105,7 +105,7 @@ __device__ __forceinline__ bool packet_frame_ok(const u8* d, int L, u32* count, 
     const u64 s = ld64(d + SBE_HEADER + SBE_R_SEQNUM);
     *seq = (i64)s; *count = n; *eoff = at + SBE_GROUP_SIZE; *elen = (int)el;
     if (n == 0) return L == at + SBE_GROUP_SIZE;
-    return !(L < *eoff + (int)n * (int)el || s == 0ULL || s > SBE_MAX_SEQUENCE - (u64)n);
+    return !((i64)L < (i64)*eoff + (i64)n * (i64)el || s == 0ULL || s > SBE_MAX_SEQUENCE - (u64)n);
 }
 
 // The receive header: one int64 row of HEADER_COLS per packet, as gather_frame writes it
@@ -190,7 +190,7 @@ extern "C" __global__ void sbe_decode(
     u32 count; i64 seq; int eoff, elen;
     const bool framed = packet_frame_ok(d, L, &count, &seq, &eoff, &elen);
     int st = framed ? 0 : 1;
-    if (framed && L != eoff + (int)count * elen) st = 2;  // parse_packet: trailing octets
+    if (framed && (i64)L != (i64)eoff + (i64)count * (i64)elen) st = 2;  // parse_packet: trailing octets
     if (st == 0) {
         // decode_packet: every entry's type, status, time, instrument and order.
         bool bad = false;

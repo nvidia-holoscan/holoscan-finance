@@ -133,6 +133,17 @@ def test_random_streams_and_mutations_are_bit_identical():
     assert set(np.unique(host[0]).tolist()) == {0, 1, 2}
 
 
+def test_oversized_group_length_is_a_framing_reject_not_an_overflow():
+    """A group of 65,535 entries of 65,528 octets has a length product past int32: the
+    kernel must reject it as the host does (framing), not wrap to a negative length."""
+    at = sbe.HEADER.size + struct.unpack_from("<H", GOLDEN, 0)[0]
+    packet = bytearray(GOLDEN)
+    struct.pack_into("<HH", packet, at, 65528, 65535)
+    host, gpu = decode_both([bytes(packet)])
+    assert host[0].tolist() == [1]
+    assert_identical(host, gpu)
+
+
 def test_receive_header_fast_path_matches_and_compacts_rejects():
     """With the header's entry counts (the sources' path) the decode is one launch; packets
     a content rule rejects leave no hole in the columns."""
