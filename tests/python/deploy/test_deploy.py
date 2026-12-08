@@ -113,7 +113,8 @@ def test_ingest_mode_is_validated(ingest):
     assert "INGEST must be daqiri-host or gpudirect" in result.stderr
 
 
-def test_fault_injection_is_never_inherited_from_the_callers_shell():
+def test_fault_injection_is_never_inherited_from_the_callers_shell(monkeypatch):
+    monkeypatch.delenv("FAULT_INJECTION", raising=False)  # the default, whatever this shell exports
     receiver = receiver_of(dry_run(HOLOSCAN_FINANCE_FAULTS="1"))
     assert not [a for a in receiver if a.startswith("HOLOSCAN_FINANCE_FAULTS")]
     result = launch("--dry-run", FAULT_INJECTION="1")
