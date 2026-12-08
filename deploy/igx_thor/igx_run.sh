@@ -12,6 +12,7 @@ elif [[ $# != 0 ]]; then
     fail "usage: $0 [--dry-run]; configuration: deploy/igx_thor/README.md"
 fi
 [[ "$LOOPBACK" =~ ^[01]$ && "$START_FEED" =~ ^[01]$ ]] || fail "LOOPBACK and START_FEED must be 0 or 1"
+[[ "${FAULT_INJECTION:=0}" =~ ^[01]$ ]] || fail "FAULT_INJECTION must be 0 or 1"
 [[ "$APP_NAME" != "$FEED_NAME" ]] || fail "APP_NAME and FEED_NAME must differ"
 # The NIC ingest modes of the app.
 case "$INGEST" in
@@ -46,9 +47,10 @@ for var in HOLOSCAN_FINANCE_NATIVE_DRAIN HOLOSCAN_FINANCE_DRAIN_SPIN; do
 done
 # Fault injection (POST /debug/hold_gil, tests only) is never inherited from the caller's
 # shell, where a forgotten HOLOSCAN_FINANCE_FAULTS=1 would reach a real deployment. It needs
-# this launcher's own FAULT_INJECTION=1.
-if [[ "${FAULT_INJECTION:-0}" == 1 ]]; then
-    ACCEL+=(-e HOLOSCAN_FINANCE_FAULTS=1)
+# this launcher's own FAULT_INJECTION=1, and only the receiver gets it (not the preflight).
+FAULTS=()
+if [[ "$FAULT_INJECTION" == 1 ]]; then
+    FAULTS=(-e HOLOSCAN_FINANCE_FAULTS=1)
     echo "WARNING: FAULT_INJECTION=1: the receiver exposes POST /debug/hold_gil; tests only" >&2
 fi
 # Cores kept free of other threads and interrupts: the DAQIRI lcores, and with GPUDirect the
@@ -145,7 +147,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-run docker run -d --name "$APP_NAME" "${LABELS[@]}" "${COMMON[@]}" "${ACCEL[@]}" \
+run docker run -d --name "$APP_NAME" "${LABELS[@]}" "${COMMON[@]}" "${ACCEL[@]}" "${FAULTS[@]}" \
     "$RECEIVER_IMAGE" bash deploy/igx_thor/run_python.sh "${APP_ARGS[@]}"
 if [[ "$DRY_RUN" == 0 ]]; then created=1; fi
 run gpu_pm_set on "$GPU_PM"

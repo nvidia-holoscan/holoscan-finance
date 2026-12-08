@@ -132,7 +132,7 @@ network.
 | `FULLDAY_WORK` | `replay_control/` beside the capture | Rewritten per-run copies of the capture |
 | `REPLAY_NAME`, `REPLAY_PORT` | `$APP_NAME-replay`, `8095` | Replay controller container and port |
 | `HOLOSCAN_FINANCE_NATIVE_DRAIN` | unset | `0` selects the Python drain thread instead of the native drain (A/B tests) |
-| `FAULT_INJECTION` | `0` | `1` starts the receiver with `HOLOSCAN_FINANCE_FAULTS=1`, which enables `POST /debug/hold_gil {"seconds": s}`: it holds the Python interpreter lock (fault-injection tests only). A `HOLOSCAN_FINANCE_FAULTS` already set in your shell is not forwarded |
+| `FAULT_INJECTION` | `0` | `0` or `1`. `1` starts the receiver with `HOLOSCAN_FINANCE_FAULTS=1`, which enables `POST /debug/hold_gil {"seconds": s}`: it holds the Python interpreter lock (fault-injection tests only). A `HOLOSCAN_FINANCE_FAULTS` already set in your shell is not forwarded |
 
 DAQIRI config: flow isolation on `rx_port` queue 0. `INGEST=daqiri-host` uses 51,200 pinned
 host buffers, bursts of up to 1,024 packets and a 5,000 µs partial-burst timeout.
