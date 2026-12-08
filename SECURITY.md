@@ -140,10 +140,15 @@ Key boundaries and interfaces:
   generates the demo tapes and captures locally.
 - **Run-time code generation.** On the GPUDirect path, the native drain is built into
   `HOLOSCAN_FINANCE_NATIVE_CACHE`, else `$CUPY_CACHE_DIR/native`, else
-  `~/.cache/holoscan-finance/native`. The directory is created with mode 0700. A directory or
-  shared object that is a symlink, is owned by neither the running user nor root, or is writable
-  by group or others is not loaded (the Python drain runs instead and the reason is logged); write
-  bits on entries the running user owns are removed. There is no content hash or signature, so
+  `~/.cache/holoscan-finance/native`. The directory is created with mode 0700; the compiler
+  writes into a new mode-0700 directory inside it, and the result has no write access for group
+  or others. A directory or shared object that is a symlink, is owned by neither the running
+  user nor root, or is writable by group or others is never loaded, and its permissions are
+  left as they are: such a shared object is replaced by a fresh build, and for such a directory
+  (or one that cannot be created or written) the drain is built into a private temporary
+  directory for that run (about 5 s at each start; the reason is logged). To keep the build
+  again, remove that directory so that it is created as private, or set
+  `HOLOSCAN_FINANCE_NATIVE_CACHE` to a private one. There is no content hash or signature, so
   the running user, root and the owner of the parent directory still control the loaded code.
   The build takes the compiler from `CXX` (through `PATH`), CUDA from
   `CUDA_PATH`, DAQIRI from `DAQIRI_ROOT` (also the library path at run time) and the pybind11
