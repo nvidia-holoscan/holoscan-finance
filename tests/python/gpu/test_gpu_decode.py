@@ -135,7 +135,9 @@ def test_random_streams_and_mutations_are_bit_identical():
 
 def test_oversized_group_length_is_a_framing_reject_not_an_overflow():
     """A group of 65,535 entries of 65,528 octets has a length product past int32: the
-    kernel must reject it as the host does (framing), not wrap to a negative length."""
+    kernel must reject it as the host does (framing), not wrap to a negative length. The
+    int32 product was undefined behaviour that the CUDA 13 compiler did not wrap, so the
+    earlier kernel passes this too: it pins the host's answer for other compilers."""
     at = sbe.HEADER.size + struct.unpack_from("<H", GOLDEN, 0)[0]
     packet = bytearray(GOLDEN)
     struct.pack_into("<HH", packet, at, 65528, 65535)
