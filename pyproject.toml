@@ -36,7 +36,7 @@ holoscan_finance = ["py.typed", "dashboard/webui/*.html", "ingest/native/*.cpp",
 [tool.holoscan]
 cuda = 13
 workspace-name = "holoscan-finance"
-forward-env = ["CUDA_VISIBLE_DEVICES", "CUDA_DEVICE_ORDER", "HOLOSCAN_FINANCE_NATIVE_DRAIN", "HOLOSCAN_FINANCE_FAULTS"]
+forward-env = ["CUDA_VISIBLE_DEVICES", "CUDA_DEVICE_ORDER", "HOLOSCAN_FINANCE_NATIVE_DRAIN"]
 search-paths = ["operators", "examples"]
 docker-run-args = ["--tmpfs=/dev/shm:rw,exec,size=4g"]      # never share the host /dev/shm (SECURITY.md, shared-memory topics); no --as-root needed
 

@@ -216,6 +216,10 @@ def make_app(model: DashboardModel, ctx: Any, *, lifespan: Any = None) -> FastAP
         return ctx.feed.sender_status(payload)
 
     if os.environ.get("HOLOSCAN_FINANCE_FAULTS") == "1":
+        logger.warning(
+            "HOLOSCAN_FINANCE_FAULTS=1: POST /debug/hold_gil is enabled (fault injection, "
+            "tests only); any caller that reaches this port can stall the pipeline"
+        )
 
         @app.post("/debug/hold_gil")
         async def hold_gil(payload: dict):

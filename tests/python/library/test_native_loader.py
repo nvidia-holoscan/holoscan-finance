@@ -1,12 +1,15 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 """``load_daqiri_drain`` with the compiler mocked: the pybind11 include order (override,
-system, pip), the cache key (an image change never reuses a stale build) and the switches.
+system, pip), the cache key (an image change never reuses a stale build), the switches and
+the cache's privacy (a directory or build another account could change is never loaded).
 No DAQIRI and no compiler needed; the real build runs in the DAQIRI image."""
 
 from __future__ import annotations
 
 import logging
+import os
+import stat
 import subprocess
 import sys
 import sysconfig
@@ -177,3 +180,220 @@ def test_a_failed_compile_is_a_logged_none(compiler, monkeypatch, tmp_path, capl
         assert native.load_daqiri_drain() is None
     assert "daqiri/common.h: No such file" in caplog.text
     assert not list((tmp_path / "cache").glob("*.so"))
+
+
+OTHER_UID = os.geteuid() + 1  # neither this user nor root
+
+
+def owned_by_another_user(monkeypatch, path: Path) -> None:
+    """``os.lstat`` reports ``path`` as owned by ``OTHER_UID``. Root can run these tests
+    too; a real chown would need privileges."""
+    real = os.lstat
+
+    def lstat(target, *args, **kwargs):
+        info = real(target, *args, **kwargs)
+        if os.fspath(target) != str(path):
+            return info
+        fields = list(info)
+        fields[stat.ST_UID] = OTHER_UID
+        return os.stat_result(fields)
+
+    monkeypatch.setattr(native.os, "lstat", lstat)
+
+
+def output_of(command: list[str]) -> Path:
+    return Path(command[command.index("-o") + 1])
+
+
+@pytest.fixture
+def loaded(monkeypatch):
+    """``_load`` replaced by a record of each file it was given and that file's contents at
+    the time (the fake build cannot be imported)."""
+    seen = []
+    monkeypatch.setattr(native, "_load", lambda target: seen.append((target, target.read_text())))
+    return seen
+
+
+def test_a_new_cache_directory_and_build_are_private_whatever_the_umask(
+    compiler, monkeypatch, tmp_path
+):
+    """The compiler writes into a fresh 0700 directory inside the cache: nothing can have been
+    planted at its output name and no other account can open the file while it is written."""
+    headers(tmp_path / "usr-include")
+    modes = []
+
+    def run(cmd, **kwargs):
+        if "-o" in cmd:
+            modes.append(stat.S_IMODE(output_of(cmd).parent.stat().st_mode))
+        return compiler(cmd, **kwargs)
+
+    monkeypatch.setattr(native.subprocess, "run", run)
+    previous = os.umask(0)  # leaves the compiler's output writable by everyone
+    try:
+        native.load_daqiri_drain()
+    finally:
+        os.umask(previous)
+    cache = tmp_path / "cache"
+    (built,) = cache.iterdir()
+    assert cache.stat().st_mode & 0o077 == 0 and not built.stat().st_mode & 0o022
+    scratch = output_of(compiler.builds[-1]).parent
+    assert scratch.parent == cache and modes == [0o700] and not scratch.exists()
+
+    native.load_daqiri_drain.cache_clear()
+    native.load_daqiri_drain()  # so that build is trusted: no second compile
+    assert len(compiler.builds) == 1
+
+
+PROBLEMS = {
+    "writable": "is writable by group or others",
+    "foreign": f"is owned by uid {OTHER_UID}",
+    "symlink": "is a symlink",
+}
+
+
+@pytest.mark.parametrize("problem", PROBLEMS)
+def test_a_cached_build_that_is_not_private_is_replaced_not_loaded(
+    compiler, loaded, monkeypatch, tmp_path, caplog, problem
+):
+    """Removing the write access would not undo a change another account already made."""
+    headers(tmp_path / "usr-include")
+    cache = tmp_path / "cache"
+    native.load_daqiri_drain()
+    (built,) = cache.iterdir()
+    elsewhere = tmp_path / "elsewhere.so"
+    if problem == "writable":
+        built.chmod(0o666)
+        built.write_text("changed by another account")
+    elif problem == "foreign":
+        built.write_text("planted by another account")
+        owned_by_another_user(monkeypatch, built)
+    else:
+        built.unlink()
+        elsewhere.write_text("planted by another account")
+        built.symlink_to(elsewhere)
+    native.load_daqiri_drain.cache_clear()
+    with caplog.at_level(logging.WARNING, logger=native.__name__):
+        native.load_daqiri_drain()
+    assert f"{built} {PROBLEMS[problem]}: rebuilding it" in caplog.text
+    assert len(compiler.builds) == 2 and "not used" not in caplog.text
+    assert loaded == [(built, "not an ELF file")] * 2  # never the other account's bytes
+    assert [p.name for p in cache.iterdir()] == [built.name]
+    assert not built.is_symlink() and not built.stat().st_mode & 0o022
+    if problem == "symlink":
+        assert elsewhere.read_text() == "planted by another account"  # not written through
+
+
+def built_for_this_run(loaded) -> bool:
+    """The last load was our build, from a temporary directory that is gone again."""
+    target, text = loaded[-1]
+    return (
+        text == "not an ELF file"
+        and target.parent.name.startswith("holoscan-finance-native-")
+        and not target.parent.exists()
+    )
+
+
+@pytest.mark.parametrize("problem", PROBLEMS)
+def test_a_cache_directory_that_is_not_private_is_left_alone_and_not_used(
+    compiler, loaded, monkeypatch, tmp_path, caplog, problem
+):
+    """It may be shared on purpose (``/tmp``, a team's directory), so its permissions stay;
+    the drain is built into a temporary directory instead and still loaded."""
+    headers(tmp_path / "usr-include")
+    cache = tmp_path / "cache"
+    native.load_daqiri_drain()
+    (built,) = cache.iterdir()
+    built.write_text("planted by another account")
+    if problem == "writable":
+        cache.chmod(0o1777)
+    elif problem == "foreign":
+        owned_by_another_user(monkeypatch, cache)
+    else:
+        cache.rename(tmp_path / "real")
+        cache.symlink_to(tmp_path / "real", target_is_directory=True)
+    mode = cache.stat().st_mode
+    native.load_daqiri_drain.cache_clear()
+    with caplog.at_level(logging.WARNING, logger=native.__name__):
+        native.load_daqiri_drain()
+    assert f"native cache not used (directory {cache} {PROBLEMS[problem]})" in caplog.text
+    assert len(compiler.builds) == 2 and built_for_this_run(loaded)
+    assert cache.stat().st_mode == mode and [p.name for p in cache.iterdir()] == [built.name]
+    assert built.read_text() == "planted by another account"
+
+
+@pytest.mark.parametrize(
+    "obstacle",
+    [
+        "file-at-cache-path",
+        "directory-at-build-name",
+        pytest.param(
+            "read-only",
+            marks=pytest.mark.skipif(os.geteuid() == 0, reason="root can write anywhere"),
+        ),
+    ],
+)
+def test_a_cache_that_cannot_be_written_does_not_disable_the_native_drain(
+    compiler, loaded, tmp_path, caplog, obstacle
+):
+    """Such as root's cache directory for another user: the drain is built for this run."""
+    headers(tmp_path / "usr-include")
+    cache = tmp_path / "cache"
+    if obstacle == "file-at-cache-path":
+        cache.write_text("")
+    elif obstacle == "directory-at-build-name":
+        native.load_daqiri_drain()
+        (built,) = cache.iterdir()
+        built.unlink()
+        built.mkdir()
+        native.load_daqiri_drain.cache_clear()
+    else:
+        cache.mkdir(mode=0o500)
+    try:
+        with caplog.at_level(logging.WARNING, logger=native.__name__):
+            native.load_daqiri_drain()
+    finally:
+        if obstacle == "read-only":
+            cache.chmod(0o700)
+    assert "native cache not used" in caplog.text and built_for_this_run(loaded)
+    if obstacle == "directory-at-build-name":
+        assert [p for p in cache.iterdir()] == [built] and built.is_dir()
+    else:
+        assert cache.is_file() or not list(cache.iterdir())
+
+
+@pytest.mark.parametrize("shared", [False, True])
+def test_a_failed_compile_is_tried_once_and_leaves_nothing_behind(
+    compiler, monkeypatch, tmp_path, caplog, shared
+):
+    headers(tmp_path / "usr-include")
+    cache = tmp_path / "cache"
+    cache.mkdir(mode=0o700)
+    if shared:
+        cache.chmod(0o1777)
+    attempts = []
+
+    def broken(cmd, **kwargs):
+        if "--version" in cmd:
+            return compiler(cmd, **kwargs)
+        attempts.append(output_of(cmd))
+        raise subprocess.CalledProcessError(1, cmd, stderr="daqiri/common.h: No such file")
+
+    monkeypatch.setattr(native.subprocess, "run", broken)
+    with caplog.at_level(logging.WARNING, logger=native.__name__):
+        assert native.load_daqiri_drain() is None
+    assert "daqiri/common.h: No such file" in caplog.text
+    (output,) = attempts  # a compiler error is not tried again in the temporary directory
+    assert not output.parent.exists() and not list(cache.iterdir())
+    assert ("native cache not used" in caplog.text) == shared
+
+
+def test_a_build_for_this_run_that_does_not_import_is_a_logged_none(compiler, tmp_path, caplog):
+    headers(tmp_path / "usr-include")
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    cache.chmod(0o1777)
+    with caplog.at_level(logging.WARNING, logger=native.__name__):
+        assert native.load_daqiri_drain() is None  # the fake build is not a shared object
+    assert "native cache not used" in caplog.text
+    assert "native daqiri_drain unavailable" in caplog.text
+    assert not output_of(compiler.builds[-1]).parent.exists() and not list(cache.iterdir())

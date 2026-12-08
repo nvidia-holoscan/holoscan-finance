@@ -678,11 +678,14 @@ def test_a_manifest_the_snapshot_could_not_serve_is_rejected():
     assert r.status_code == 200 and r.json()["generation"] == 1
 
 
-def test_hold_gil_exists_only_with_fault_injection(monkeypatch):
+def test_hold_gil_exists_only_with_fault_injection(monkeypatch, caplog):
     monkeypatch.delenv("HOLOSCAN_FINANCE_FAULTS", raising=False)
     assert client_for(make_ctx()).post("/debug/hold_gil", json={}).status_code == 404
+    assert "hold_gil" not in caplog.text
     monkeypatch.setenv("HOLOSCAN_FINANCE_FAULTS", "1")
-    client = client_for(make_ctx())
+    with caplog.at_level("WARNING"):
+        client = client_for(make_ctx())
+    assert "POST /debug/hold_gil is enabled" in caplog.text  # never enabled silently
     started = time.perf_counter()
     assert client.post("/debug/hold_gil", json={"seconds": 0.05}).json() == {"held_s": 0.05}
     assert time.perf_counter() - started >= 0.05

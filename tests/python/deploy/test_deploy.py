@@ -113,6 +113,29 @@ def test_ingest_mode_is_validated(ingest):
     assert "INGEST must be daqiri-host or gpudirect" in result.stderr
 
 
+def test_fault_injection_is_never_inherited_from_the_callers_shell(monkeypatch):
+    monkeypatch.delenv("FAULT_INJECTION", raising=False)  # the default, whatever this shell exports
+    receiver = receiver_of(dry_run(HOLOSCAN_FINANCE_FAULTS="1"))
+    assert not [a for a in receiver if a.startswith("HOLOSCAN_FINANCE_FAULTS")]
+    result = launch("--dry-run", FAULT_INJECTION="1")
+    assert result.returncode == 0, result.stderr
+    assert "HOLOSCAN_FINANCE_FAULTS=1" in result.stdout and "WARNING" in result.stderr
+
+
+def test_fault_injection_reaches_only_the_receiver():
+    commands = dry_run(FAULT_INJECTION="1")
+    assert "HOLOSCAN_FINANCE_FAULTS=1" in receiver_of(commands)
+    assert not [a for a in preflight_of(commands) if a.startswith("HOLOSCAN_FINANCE_FAULTS")]
+
+
+@pytest.mark.parametrize("value", ["true", "yes", "2", "on"])
+def test_fault_injection_switch_is_validated(value):
+    """A misspelt switch must not start a fault-injection run without the endpoint."""
+    result = launch("--dry-run", FAULT_INJECTION=value)
+    assert result.returncode != 0 and result.stdout == ""
+    assert "FAULT_INJECTION must be 0 or 1" in result.stderr
+
+
 def test_no_container_shares_the_host_ipc_namespace():
     commands = dry_run(LOOPBACK="1", START_FEED="1", INGEST="gpudirect")
     docker = [c for c in commands if c[0] == "docker"]

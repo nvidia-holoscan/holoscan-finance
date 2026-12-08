@@ -12,6 +12,7 @@ elif [[ $# != 0 ]]; then
     fail "usage: $0 [--dry-run]; configuration: deploy/igx_thor/README.md"
 fi
 [[ "$LOOPBACK" =~ ^[01]$ && "$START_FEED" =~ ^[01]$ ]] || fail "LOOPBACK and START_FEED must be 0 or 1"
+[[ "${FAULT_INJECTION:=0}" =~ ^[01]$ ]] || fail "FAULT_INJECTION must be 0 or 1"
 [[ "$APP_NAME" != "$FEED_NAME" ]] || fail "APP_NAME and FEED_NAME must differ"
 # The NIC ingest modes of the app.
 case "$INGEST" in
@@ -40,11 +41,18 @@ ACCEL=(--runtime=nvidia -e NVIDIA_DISABLE_REQUIRE=1 -e NVIDIA_VISIBLE_DEVICES=al
     -e "DAQIRI_RX_FLOW_GROUP=${DAQIRI_RX_FLOW_GROUP:-0}" -e CUDA_DEVICE_ORDER=PCI_BUS_ID)
 if [[ -n "$GPU_UUID" ]]; then ACCEL+=(-e "CUDA_VISIBLE_DEVICES=$GPU_UUID"); fi
 # Passed through when set: HOLOSCAN_FINANCE_NATIVE_DRAIN=0 selects the Python drain (A/B);
-# HOLOSCAN_FINANCE_FAULTS=1 enables POST /debug/hold_gil (fault injection, tests only);
 # HOLOSCAN_FINANCE_DRAIN_SPIN=0 makes a pinned drain sleep between empty polls (A/B).
-for var in HOLOSCAN_FINANCE_NATIVE_DRAIN HOLOSCAN_FINANCE_FAULTS HOLOSCAN_FINANCE_DRAIN_SPIN; do
+for var in HOLOSCAN_FINANCE_NATIVE_DRAIN HOLOSCAN_FINANCE_DRAIN_SPIN; do
     if [[ -n "${!var:-}" ]]; then ACCEL+=(-e "$var=${!var}"); fi
 done
+# Fault injection (POST /debug/hold_gil, tests only) is never inherited from the caller's
+# shell, where a forgotten HOLOSCAN_FINANCE_FAULTS=1 would reach a real deployment. It needs
+# this launcher's own FAULT_INJECTION=1, and only the receiver gets it (not the preflight).
+FAULTS=()
+if [[ "$FAULT_INJECTION" == 1 ]]; then
+    FAULTS=(-e HOLOSCAN_FINANCE_FAULTS=1)
+    echo "WARNING: FAULT_INJECTION=1: the receiver exposes POST /debug/hold_gil; tests only" >&2
+fi
 # Cores kept free of other threads and interrupts: the DAQIRI lcores, and with GPUDirect the
 # native drain's core (on the PREEMPT_RT kernel, IRQ and timer threads otherwise preempt it).
 RESERVED_CORES="$NIC_MASTER_CORE,$NIC_RX_CORE"
@@ -139,7 +147,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-run docker run -d --name "$APP_NAME" "${LABELS[@]}" "${COMMON[@]}" "${ACCEL[@]}" \
+run docker run -d --name "$APP_NAME" "${LABELS[@]}" "${COMMON[@]}" "${ACCEL[@]}" "${FAULTS[@]}" \
     "$RECEIVER_IMAGE" bash deploy/igx_thor/run_python.sh "${APP_ARGS[@]}"
 if [[ "$DRY_RUN" == 0 ]]; then created=1; fi
 run gpu_pm_set on "$GPU_PM"

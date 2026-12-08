@@ -199,7 +199,8 @@ than the NIC buffers cover (about 0.57 s) costs packets; see the
 [operator](../operators/gpu_sbe_source_op/README.md).
 
 Fault injection checks this on the NIC. Start the receiver with
-`HOLOSCAN_FINANCE_FAULTS=1`, which enables `POST /debug/hold_gil` with
+`FAULT_INJECTION=1` (the launcher sets `HOLOSCAN_FINANCE_FAULTS=1` in the receiver only on
+request, never from your shell), which enables `POST /debug/hold_gil` with
 `{"seconds": s}`: a server thread holds the interpreter lock for `s` seconds (at most 10).
 During a full-day burst at 200,000 packets/s, hold it for 1.1 s (longer than the NIC
 buffers cover) and for 3 s, a few seconds after the first packet, with each drain in turn,

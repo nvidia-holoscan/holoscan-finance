@@ -140,8 +140,17 @@ Key boundaries and interfaces:
   generates the demo tapes and captures locally.
 - **Run-time code generation.** On the GPUDirect path, the native drain is built into
   `HOLOSCAN_FINANCE_NATIVE_CACHE`, else `$CUPY_CACHE_DIR/native`, else
-  `~/.cache/holoscan-finance/native`. An existing build in that directory is loaded with no
-  integrity or ownership check. The build takes the compiler from `CXX` (through `PATH`), CUDA from
+  `~/.cache/holoscan-finance/native`. The directory is created with mode 0700; the compiler
+  writes into a new mode-0700 directory inside it, and the result has no write access for group
+  or others. A directory or shared object that is a symlink, is owned by neither the running
+  user nor root, or is writable by group or others is never loaded, and its permissions are
+  left as they are: such a shared object is replaced by a fresh build, and for such a directory
+  (or one that cannot be created or written) the drain is built into a private temporary
+  directory for that run (about 5 s at each start; the reason is logged). To keep the build
+  again, remove that directory so that it is created as private, or set
+  `HOLOSCAN_FINANCE_NATIVE_CACHE` to a private one. There is no content hash or signature, so
+  the running user, root and the owner of the parent directory still control the loaded code.
+  The build takes the compiler from `CXX` (through `PATH`), CUDA from
   `CUDA_PATH`, DAQIRI from `DAQIRI_ROOT` (also the library path at run time) and the pybind11
   headers from `HOLOSCAN_FINANCE_PYBIND11_INCLUDE`, `/usr/include` or an importable `pybind11`.
   `HOLOSCAN_FINANCE_NATIVE=0` or `HOLOSCAN_FINANCE_NATIVE_DRAIN=0` skips it and uses the Python
@@ -208,10 +217,11 @@ auxiliary build, deployment and tooling paths:
    (`--host 0.0.0.0` or `WEB_HOST=0.0.0.0`) exposes these endpoints to the network. The
    documented external-sender setup in `deploy/igx_thor/README.md` does this, because the sender
    announces each generation through `POST /manifest`; run it only on a trusted, isolated segment,
-   or tunnel the sender's `--control-url`. With `HOLOSCAN_FINANCE_FAULTS=1`, which `igx_run.sh`
-   and `holoscan run` forward from the caller's environment, `/debug/hold_gil` holds the Python
-   interpreter lock for up to 10 seconds per request. It exists for fault-injection tests only and
-   must never be enabled in a deployment.
+   or tunnel the sender's `--control-url`. With `HOLOSCAN_FINANCE_FAULTS=1`, which neither
+   `igx_run.sh` nor `holoscan run` forwards from the caller's shell (`igx_run.sh` sets it only for
+   an explicit `FAULT_INJECTION=1`), `/debug/hold_gil` holds the Python interpreter lock for up to
+   10 seconds per request, and the server logs a warning when it registers the endpoint. It exists
+   for fault-injection tests only and must never be enabled in a deployment.
 
 4. **Resource exhaustion.** The receive rings are bounded by packet count:
    - the GPU paths use 1,048,576 device slots of 2 KiB by default (2 GiB), configurable up to
@@ -233,8 +243,10 @@ auxiliary build, deployment and tooling paths:
    shared object it finds in the native cache directory, and CuPy loads kernels from its cache.
    Anyone who can write to those directories, or who controls `CXX`, `PATH`, `CUDA_PATH`,
    `DAQIRI_ROOT`, `HOLOSCAN_FINANCE_PYBIND11_INCLUDE` or the module search path of the receiving
-   process, can run code inside the receiver. The cache key covers the source, compiler, flags and
-   library versions. It protects against stale builds, not against tampering.
+   process, can run code inside the receiver. The native cache is checked for ownership and write
+   permission before it is loaded (see Run-time code generation); CuPy's kernel cache is not. The
+   cache key covers the source, compiler, flags and library versions. It protects against stale
+   builds, not against tampering by an account that may write to the directory.
 
 6. **Privileged launchers modifying the host.** The Thor launchers run privileged containers that
    enter the host's namespaces and change NIC, IRQ, power-management, NetworkManager and systemd
@@ -301,6 +313,17 @@ auxiliary build, deployment and tooling paths:
     Do not add `--ipc=host` or a host `/dev/shm` mount to the launchers, and do not remove that
     tmpfs. The default catalog path is under `/tmp`; on a shared host, pass `--topics-catalog`
     with a private directory.
+
+### Accepted Risks
+
+Previously triaged threats retained by team decision:
+
+- **Unauthenticated control plane (threat 3):** the dashboard's `POST` endpoints, including
+  `/manifest` (a generation up to 24 hours ahead, sender-port exhaustion) and `/replay/fullday`
+  (a trigger for the privileged `tcpreplay` controller), have no built-in authentication. —
+  *Accepted (2026-12-07): they bind to `127.0.0.1` by default, and a deployment that exposes them
+  beyond a trusted host or segment must add authentication in front. Revisit if built-in
+  authentication is added or the default bind changes.*
 
 ### Critical Security Assumptions
 
